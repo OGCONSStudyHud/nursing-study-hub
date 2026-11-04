@@ -690,6 +690,38 @@ footer{
 
 }
 
+
+/* ================= BULK IMPORT ================= */
+.bulk-import-card{
+    background:#fff;
+    padding:25px;
+    margin:25px 0;
+    border-radius:14px;
+    box-shadow:0 5px 20px rgba(0,0,0,.07);
+}
+.bulk-import-card h2{margin-bottom:10px;color:#176b4a}
+.bulk-help{color:#526174;line-height:1.6;margin-bottom:16px}
+.bulk-actions{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
+.bulk-actions button,.bulk-actions a{
+    border:0;border-radius:8px;padding:11px 16px;
+    cursor:pointer;text-decoration:none;font-weight:600;
+}
+.bulk-template{background:#e7f5ee;color:#176b4a}
+.bulk-preview-btn{background:#168b58;color:#fff}
+.bulk-import-btn{background:#1769aa;color:#fff}
+.bulk-import-btn:disabled{opacity:.45;cursor:not-allowed}
+.bulk-file{display:block;width:100%;padding:12px;border:1px solid #ccd5df;border-radius:8px}
+.bulk-summary{margin:14px 0;padding:13px;border-radius:8px;background:#f1f6fb;line-height:1.6}
+.bulk-table-wrap{overflow-x:auto;margin-top:12px}
+.bulk-table{width:100%;border-collapse:collapse;font-size:13px;min-width:650px}
+.bulk-table th,.bulk-table td{padding:9px;border:1px solid #e0e6ed;text-align:left;vertical-align:top}
+.bulk-table th{background:#edf5f1}
+.bulk-valid{color:#147a42;font-weight:700}
+.bulk-invalid{color:#b42318;font-weight:700}
+.bulk-duplicate{color:#9a6700;font-weight:700}
+.bulk-note{font-size:13px;color:#657386;margin-top:10px}
+@media(max-width:650px){.bulk-import-card{padding:16px}.bulk-actions>*{width:100%;text-align:center}}
+
 </style>
 
 </head>
@@ -1048,6 +1080,38 @@ Cancel Edit
 
 </div>
 
+
+
+
+<!-- =====================================================
+     BULK QUESTION IMPORT
+===================================================== -->
+<div class="bulk-import-card">
+    <h2>📥 Bulk Import Questions (CSV)</h2>
+    <p class="bulk-help">
+        Upload many questions at once using a CSV file. Download the template first,
+        fill in the questions, preview the file, correct any errors, and then import.
+        The course and topic names must match the course/topic lists used by this page.
+    </p>
+
+    <input class="bulk-file" type="file" id="bulkCsvFile" accept=".csv,text/csv">
+
+    <div class="bulk-actions">
+        <button type="button" class="bulk-template" onclick="downloadBulkTemplate()">⬇ Download CSV Template</button>
+        <button type="button" class="bulk-preview-btn" onclick="previewBulkImport()">Preview CSV</button>
+        <button type="button" class="bulk-import-btn" id="bulkImportButton" onclick="importBulkQuestions()" disabled>Import Questions</button>
+    </div>
+
+    <div id="bulkImportSummary" class="bulk-summary" aria-live="polite">
+        No CSV file has been previewed yet.
+    </div>
+    <div id="bulkImportPreview" class="bulk-table-wrap"></div>
+    <p class="bulk-note">
+        Required columns: subject, topic, question, option_a, option_b, option_c,
+        option_d, correct_answer. The explanation column is optional.
+        Existing questions with the same course, topic and question text are skipped.
+    </p>
+</div>
 
 
 <!-- =====================================================
@@ -2742,6 +2806,336 @@ async function logout() {
     window.location.href =
         "index.html";
 
+}
+
+
+
+
+/* =====================================================
+   BULK CSV QUESTION IMPORT
+   Uses the existing questions table and existing columns.
+===================================================== */
+
+let bulkImportRows = [];
+let bulkImportReadyRows = [];
+let bulkImportErrors = [];
+
+function normalizeHeader(value) {
+    return String(value || "")
+        .replace(/^\uFEFF/, "")
+        .trim()
+        .toLowerCase()
+        .replace(/[\s-]+/g, "_");
+}
+
+function parseCSV(text) {
+    const rows = [];
+    let row = [];
+    let cell = "";
+    let inQuotes = false;
+
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        const next = text[i + 1];
+
+        if (inQuotes) {
+            if (ch === '"' && next === '"') {
+                cell += '"';
+                i++;
+            } else if (ch === '"') {
+                inQuotes = false;
+            } else {
+                cell += ch;
+            }
+        } else if (ch === '"' && cell.length === 0) {
+            inQuotes = true;
+        } else if (ch === ",") {
+            row.push(cell);
+            cell = "";
+        } else if (ch === "\n") {
+            row.push(cell.replace(/\r$/, ""));
+            rows.push(row);
+            row = [];
+            cell = "";
+        } else {
+            cell += ch;
+        }
+    }
+
+    if (inQuotes) {
+        throw new Error("The CSV contains an unclosed quotation mark. Check the file and try again.");
+    }
+
+    if (cell.length || row.length) {
+        row.push(cell.replace(/\r$/, ""));
+        rows.push(row);
+    }
+
+    return rows.filter(r => r.some(value => String(value).trim() !== ""));
+}
+
+function cleanCSVValue(value) {
+    return String(value ?? "").trim();
+}
+
+function matchCourse(value) {
+    const wanted = cleanCSVValue(value).toLowerCase();
+    return Object.keys(courseTopics).find(name => name.toLowerCase() === wanted) || null;
+}
+
+function matchTopic(course, value) {
+    const wanted = cleanCSVValue(value).toLowerCase();
+    return (courseTopics[course] || []).find(name => name.toLowerCase() === wanted) || null;
+}
+
+function normalizeCorrectAnswer(value) {
+    const answer = cleanCSVValue(value).toUpperCase().replace(/^OPTION\s*/, "").replace(/[().]/g, "");
+    return ["A", "B", "C", "D"].includes(answer) ? answer : null;
+}
+
+function questionFingerprint(item) {
+    return [
+        String(item.subject || "").trim().toLowerCase(),
+        String(item.topic || "").trim().toLowerCase(),
+        String(item.question || "").trim().toLowerCase().replace(/\s+/g, " ")
+    ].join("||");
+}
+
+function downloadBulkTemplate() {
+    const headers = [
+        "subject", "topic", "question", "option_a", "option_b",
+        "option_c", "option_d", "correct_answer", "explanation"
+    ];
+    const example = [
+        "Anatomy & Physiology",
+        "Introduction to Anatomy",
+        "Which term means towards the front of the body?",
+        "Anterior", "Posterior", "Superior", "Inferior",
+        "A",
+        "Anterior means towards the front of the body."
+    ];
+
+    const escape = value => '"' + String(value).replace(/"/g, '""') + '"';
+    const csv = [headers, example].map(line => line.map(escape).join(",")).join("\r\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "ogcons-quiz-import-template.csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+}
+
+async function previewBulkImport() {
+    const fileInput = document.getElementById("bulkCsvFile");
+    const summary = document.getElementById("bulkImportSummary");
+    const preview = document.getElementById("bulkImportPreview");
+    const importButton = document.getElementById("bulkImportButton");
+
+    bulkImportRows = [];
+    bulkImportReadyRows = [];
+    bulkImportErrors = [];
+    importButton.disabled = true;
+    preview.innerHTML = "";
+
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) {
+        summary.textContent = "Please choose a CSV file first.";
+        return;
+    }
+
+    if (!file.name.toLowerCase().endsWith(".csv")) {
+        summary.textContent = "Please select a .csv file.";
+        return;
+    }
+
+    try {
+        const parsed = parseCSV(await file.text());
+        if (parsed.length < 2) {
+            throw new Error("The CSV must contain a header row and at least one question row.");
+        }
+
+        const headers = parsed[0].map(normalizeHeader);
+        const aliases = {
+            course: "subject",
+            correct: "correct_answer",
+            answer: "correct_answer",
+            "optiona": "option_a",
+            "optionb": "option_b",
+            "optionc": "option_c",
+            "optiond": "option_d",
+            "correctanswer": "correct_answer"
+        };
+        const normalizedHeaders = headers.map(h => aliases[h] || h);
+        const required = [
+            "subject", "topic", "question", "option_a", "option_b",
+            "option_c", "option_d", "correct_answer"
+        ];
+        const missing = required.filter(name => !normalizedHeaders.includes(name));
+
+        if (missing.length) {
+            throw new Error("Missing required CSV column(s): " + missing.join(", "));
+        }
+
+        const headerIndex = {};
+        normalizedHeaders.forEach((name, index) => {
+            if (headerIndex[name] === undefined) headerIndex[name] = index;
+        });
+
+        const existing = new Set((allQuestions || []).map(questionFingerprint));
+        const seenInFile = new Set();
+        const displayRows = [];
+
+        parsed.slice(1).forEach((cells, index) => {
+            const csvLine = index + 2;
+            const get = name => cleanCSVValue(cells[headerIndex[name]]);
+            const rawSubject = get("subject");
+            const rawTopic = get("topic");
+            const subject = matchCourse(rawSubject);
+            const topic = subject ? matchTopic(subject, rawTopic) : null;
+            const question = get("question");
+            const option_a = get("option_a");
+            const option_b = get("option_b");
+            const option_c = get("option_c");
+            const option_d = get("option_d");
+            const correct_answer = normalizeCorrectAnswer(get("correct_answer"));
+            const explanation = headerIndex.explanation === undefined ? "" : get("explanation");
+
+            const errors = [];
+            if (!subject) errors.push("Unknown course: " + (rawSubject || "(blank)"));
+            if (subject && !topic) errors.push("Topic does not belong to the selected course: " + (rawTopic || "(blank)"));
+            if (!question) errors.push("Question is empty");
+            if (!option_a || !option_b || !option_c || !option_d) errors.push("All four options are required");
+            if (!correct_answer) errors.push("Correct answer must be A, B, C or D");
+
+            const item = {
+                subject, topic, question,
+                option_a, option_b, option_c, option_d,
+                correct_answer, explanation
+            };
+
+            let duplicate = false;
+            if (!errors.length) {
+                const fingerprint = questionFingerprint(item);
+                duplicate = existing.has(fingerprint) || seenInFile.has(fingerprint);
+                seenInFile.add(fingerprint);
+                if (!duplicate) bulkImportReadyRows.push(item);
+            }
+
+            if (errors.length) {
+                bulkImportErrors.push({ line: csvLine, errors });
+            }
+
+            displayRows.push({
+                line: csvLine,
+                subject: subject || rawSubject,
+                topic: topic || rawTopic,
+                question,
+                status: errors.length ? "Invalid" : (duplicate ? "Duplicate — will skip" : "Ready"),
+                errors: errors.join("; ")
+            });
+        });
+
+        bulkImportRows = displayRows;
+
+        const validCount = displayRows.filter(r => r.status === "Ready").length;
+        const duplicateCount = displayRows.filter(r => r.status.startsWith("Duplicate")).length;
+        const invalidCount = bulkImportErrors.length;
+
+        summary.innerHTML =
+            "<strong>Preview complete</strong><br>" +
+            "Rows checked: " + displayRows.length +
+            " | Ready to import: " + validCount +
+            " | Duplicates to skip: " + duplicateCount +
+            " | Invalid rows: " + invalidCount +
+            (invalidCount
+                ? "<br><span class='bulk-invalid'>Correct the invalid rows and preview the CSV again before importing.</span>"
+                : "<br><span class='bulk-valid'>No validation errors. You can import the ready questions.</span>");
+
+        preview.innerHTML =
+            "<table class='bulk-table'><thead><tr>" +
+            "<th>CSV row</th><th>Course</th><th>Topic</th><th>Question</th><th>Status / details</th>" +
+            "</tr></thead><tbody>" +
+            displayRows.map(item => {
+                const cls = item.status === "Ready" ? "bulk-valid" :
+                    item.status.startsWith("Duplicate") ? "bulk-duplicate" : "bulk-invalid";
+                return "<tr><td>" + item.line + "</td><td>" + escapeHTML(item.subject) +
+                    "</td><td>" + escapeHTML(item.topic) + "</td><td>" +
+                    escapeHTML(item.question) + "</td><td class='" + cls + "'>" +
+                    escapeHTML(item.status + (item.errors ? ": " + item.errors : "")) +
+                    "</td></tr>";
+            }).join("") +
+            "</tbody></table>";
+
+        importButton.disabled = validCount === 0 || invalidCount > 0;
+    } catch (error) {
+        console.error("Bulk CSV preview error:", error);
+        summary.textContent = error.message || "Unable to read this CSV file.";
+        importButton.disabled = true;
+    }
+}
+
+function escapeHTML(value) {
+    return String(value ?? "").replace(/[&<>"']/g, character => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
+    })[character]);
+}
+
+async function importBulkQuestions() {
+    const button = document.getElementById("bulkImportButton");
+    const summary = document.getElementById("bulkImportSummary");
+
+    if (!bulkImportReadyRows.length || bulkImportErrors.length) {
+        summary.textContent = "Preview a valid CSV and fix all invalid rows before importing.";
+        return;
+    }
+
+    const confirmed = confirm(
+        "Import " + bulkImportReadyRows.length +
+        " question(s) into Supabase? Existing duplicates will be skipped."
+    );
+    if (!confirmed) return;
+
+    button.disabled = true;
+    button.textContent = "Importing...";
+    let imported = 0;
+
+    try {
+        const batchSize = 50;
+        for (let start = 0; start < bulkImportReadyRows.length; start += batchSize) {
+            const batch = bulkImportReadyRows.slice(start, start + batchSize);
+            const { error } = await supabaseClient
+                .from("questions")
+                .insert(batch);
+
+            if (error) {
+                throw new Error(
+                    "Supabase stopped after " + imported + " question(s): " + error.message +
+                    ". You can preview the same file again; already imported questions will be detected and skipped."
+                );
+            }
+            imported += batch.length;
+            summary.textContent = "Importing... " + imported + " of " + bulkImportReadyRows.length + " questions saved.";
+        }
+
+        await loadQuestions();
+        summary.textContent = "Import successful. " + imported + " question(s) have been added.";
+        document.getElementById("bulkCsvFile").value = "";
+        document.getElementById("bulkImportPreview").innerHTML = "";
+        bulkImportRows = [];
+        bulkImportReadyRows = [];
+        bulkImportErrors = [];
+        showStatus(imported + " questions imported successfully.", "success");
+    } catch (error) {
+        console.error("Bulk import error:", error);
+        summary.textContent = error.message || "Bulk import failed.";
+        showStatus(error.message || "Bulk import failed.", "error");
+    } finally {
+        button.textContent = "Import Questions";
+        button.disabled = true;
+    }
 }
 
 
