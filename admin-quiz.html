@@ -1089,11 +1089,25 @@ Cancel Edit
 <div class="bulk-import-card">
     <h2>📥 Bulk Import Questions (CSV)</h2>
     <p class="bulk-help">
-        Upload many questions at once using a CSV file. Download the template first,
-        fill in the questions, preview the file, correct any errors, and then import.
-        The course and topic names must match the course/topic lists used by this page.
+        First select the course and topic where these questions belong. Then download
+        the CSV template, add as many question rows as you need, upload it, preview it,
+        and import. Every question in this CSV will be saved under the selected course and topic.
     </p>
 
+    <div class="form-group">
+        <label for="bulkCourse">Select Course</label>
+        <select id="bulkCourse" class="bulk-file" onchange="updateBulkTopics()">
+            <option value="">Choose a course</option>
+        </select>
+    </div>
+    <div class="form-group" style="margin-top:12px">
+        <label for="bulkTopic">Select Topic</label>
+        <select id="bulkTopic" class="bulk-file" disabled>
+            <option value="">Choose a course first</option>
+        </select>
+    </div>
+
+    <label for="bulkCsvFile" style="display:block;margin:16px 0 8px;font-weight:600">Choose CSV file</label>
     <input class="bulk-file" type="file" id="bulkCsvFile" accept=".csv,text/csv">
 
     <div class="bulk-actions">
@@ -1107,9 +1121,10 @@ Cancel Edit
     </div>
     <div id="bulkImportPreview" class="bulk-table-wrap"></div>
     <p class="bulk-note">
-        Required columns: subject, topic, question, option_a, option_b, option_c,
-        option_d, correct_answer. The explanation column is optional.
-        Existing questions with the same course, topic and question text are skipped.
+        Required CSV columns: question, option_a, option_b, option_c, option_d,
+        correct_answer. The explanation column is optional. Course and topic come from
+        the selectors above. Add one question per spreadsheet row; do not leave the example
+        row as your only question unless you only want to import one.
     </p>
 </div>
 
@@ -2903,12 +2918,10 @@ function questionFingerprint(item) {
 
 function downloadBulkTemplate() {
     const headers = [
-        "subject", "topic", "question", "option_a", "option_b",
-        "option_c", "option_d", "correct_answer", "explanation"
+        "question", "option_a", "option_b", "option_c",
+        "option_d", "correct_answer", "explanation"
     ];
     const example = [
-        "Anatomy & Physiology",
-        "Introduction to Anatomy",
         "Which term means towards the front of the body?",
         "Anterior", "Posterior", "Superior", "Inferior",
         "A",
@@ -2926,6 +2939,51 @@ function downloadBulkTemplate() {
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
+}
+
+function populateBulkCourseOptions() {
+    const courseSelect = document.getElementById("bulkCourse");
+    if (!courseSelect) return;
+
+    const currentValue = courseSelect.value;
+    courseSelect.innerHTML = '<option value="">Choose a course</option>';
+
+    Object.keys(courseTopics).forEach(courseName => {
+        const option = document.createElement("option");
+        option.value = courseName;
+        option.textContent = courseName;
+        courseSelect.appendChild(option);
+    });
+
+    if (currentValue && courseTopics[currentValue]) {
+        courseSelect.value = currentValue;
+    }
+    updateBulkTopics();
+}
+
+function updateBulkTopics() {
+    const courseSelect = document.getElementById("bulkCourse");
+    const topicSelect = document.getElementById("bulkTopic");
+    if (!courseSelect || !topicSelect) return;
+
+    const selectedCourse = courseSelect.value;
+    topicSelect.innerHTML = "";
+
+    if (!selectedCourse || !courseTopics[selectedCourse]) {
+        topicSelect.innerHTML = '<option value="">Choose a course first</option>';
+        topicSelect.disabled = true;
+        return;
+    }
+
+    topicSelect.disabled = false;
+    topicSelect.innerHTML = '<option value="">Choose a topic</option>';
+
+    courseTopics[selectedCourse].forEach(topicName => {
+        const option = document.createElement("option");
+        option.value = topicName;
+        option.textContent = topicName;
+        topicSelect.appendChild(option);
+    });
 }
 
 async function previewBulkImport() {
@@ -2959,7 +3017,6 @@ async function previewBulkImport() {
 
         const headers = parsed[0].map(normalizeHeader);
         const aliases = {
-            course: "subject",
             correct: "correct_answer",
             answer: "correct_answer",
             "optiona": "option_a",
@@ -2970,8 +3027,8 @@ async function previewBulkImport() {
         };
         const normalizedHeaders = headers.map(h => aliases[h] || h);
         const required = [
-            "subject", "topic", "question", "option_a", "option_b",
-            "option_c", "option_d", "correct_answer"
+            "question", "option_a", "option_b", "option_c",
+            "option_d", "correct_answer"
         ];
         const missing = required.filter(name => !normalizedHeaders.includes(name));
 
@@ -2984,6 +3041,16 @@ async function previewBulkImport() {
             if (headerIndex[name] === undefined) headerIndex[name] = index;
         });
 
+        const selectedCourse = document.getElementById("bulkCourse").value;
+        const selectedTopic = document.getElementById("bulkTopic").value;
+
+        if (!selectedCourse || !courseTopics[selectedCourse]) {
+            throw new Error("Please select a course before previewing the CSV.");
+        }
+        if (!selectedTopic || !courseTopics[selectedCourse].includes(selectedTopic)) {
+            throw new Error("Please select a topic belonging to the selected course.");
+        }
+
         const existing = new Set((allQuestions || []).map(questionFingerprint));
         const seenInFile = new Set();
         const displayRows = [];
@@ -2991,10 +3058,8 @@ async function previewBulkImport() {
         parsed.slice(1).forEach((cells, index) => {
             const csvLine = index + 2;
             const get = name => cleanCSVValue(cells[headerIndex[name]]);
-            const rawSubject = get("subject");
-            const rawTopic = get("topic");
-            const subject = matchCourse(rawSubject);
-            const topic = subject ? matchTopic(subject, rawTopic) : null;
+            const subject = selectedCourse;
+            const topic = selectedTopic;
             const question = get("question");
             const option_a = get("option_a");
             const option_b = get("option_b");
@@ -3004,8 +3069,6 @@ async function previewBulkImport() {
             const explanation = headerIndex.explanation === undefined ? "" : get("explanation");
 
             const errors = [];
-            if (!subject) errors.push("Unknown course: " + (rawSubject || "(blank)"));
-            if (subject && !topic) errors.push("Topic does not belong to the selected course: " + (rawTopic || "(blank)"));
             if (!question) errors.push("Question is empty");
             if (!option_a || !option_b || !option_c || !option_d) errors.push("All four options are required");
             if (!correct_answer) errors.push("Correct answer must be A, B, C or D");
@@ -3139,6 +3202,8 @@ async function importBulkQuestions() {
 }
 
 
+
+populateBulkCourseOptions();
 
 /* =====================================================
    START
