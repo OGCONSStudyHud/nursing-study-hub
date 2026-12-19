@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OGCONS Study Hub - Theory Practice</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Arial,sans-serif;background:linear-gradient(135deg,#e8fff2,#e8f4ff,#f5eaff);color:#172033;min-height:100vh}
+header{background:linear-gradient(135deg,#18a058,#2eb7a0);color:white;padding:20px}
+.header{max-width:1100px;margin:auto;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header a,header button{background:white;color:#16834c;border:0;border-radius:22px;padding:10px 16px;text-decoration:none;font-weight:bold;cursor:pointer}
+main{max-width:1100px;margin:auto;padding:28px 18px}.intro,.panel,.question,.result,.history{background:white;padding:24px;border-radius:18px;box-shadow:0 8px 24px #0000000d;margin-bottom:20px}
+h1,h2{color:#16834c;margin-top:0}.muted{color:#64736a;line-height:1.6}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}.question{display:flex;flex-direction:column;gap:12px}
+.tag{display:inline-block;background:#e7fff0;color:#117d45;padding:6px 10px;border-radius:20px;font-size:13px}
+button{border:0;border-radius:10px;padding:12px 18px;font-weight:bold;cursor:pointer;background:#18a058;color:white}
+button:disabled{opacity:.55;cursor:wait}textarea{width:100%;min-height:190px;padding:14px;border:2px solid #dce4df;border-radius:10px;font:15px Arial;resize:vertical}
+textarea:focus,input:focus,select:focus{outline:2px solid #18a058;border-color:#18a058}
+input,select{width:100%;padding:12px;border:1px solid #ccd8d0;border-radius:9px;font:15px Arial}
+.actions{display:flex;gap:10px;flex-wrap:wrap}.secondary{background:#e9f5ee;color:#176b4a}
+#status{padding:12px;border-radius:9px;margin-bottom:16px;display:none}.good{background:#d1e7dd;color:#0f5132}.bad{background:#f8d7da;color:#842029}
+.feedback-list{padding-left:20px;line-height:1.7}.score{font-size:30px;font-weight:bold;color:#16834c}
+details{background:#f5faf7;padding:14px;border-radius:10px;margin-top:12px}summary{cursor:pointer;font-weight:bold;color:#176b4a}
+@media(max-width:750px){.grid{grid-template-columns:1fr}.header{justify-content:center;text-align:center}}
+</style>
+</head>
+<body>
+<header><div class="header"><strong>🩺 OGCONS Study Hub — Theory Practice</strong><div class="actions"><a href="dashboard.html">Dashboard</a><button onclick="logout()">Logout</button></div></div></header>
+<main>
+<section class="intro"><h1>📝 Theory Practice</h1><p class="muted">Choose a theory question, write your answer in your own words, and submit it for AI-assisted marking. You'll receive a score, feedback, corrections and a model answer.</p></section>
+<div id="status"></div>
+<section class="panel">
+<h2>Choose a question</h2>
+<div class="grid">
+<div><label for="courseFilter">Filter by course</label><select id="courseFilter" onchange="loadQuestions()"><option value="">All courses</option><option>Foundations of Nursing</option><option>Primary Health Care</option><option>Anatomy & Physiology</option><option>Medical/Surgical Nursing</option><option>Microbiology</option><option>Pharmacology</option></select></div>
+<div><label for="topicFilter">Filter by topic (optional)</label><input id="topicFilter" placeholder="Type a topic name" oninput="filterVisibleQuestions()"></div>
+</div>
+</section>
+<div id="questions" class="grid"><p class="muted">Loading questions...</p></div>
+<section id="answerPanel" class="panel" hidden>
+<h2 id="selectedQuestion"></h2><p id="selectedMeta" class="muted"></p>
+<label for="studentAnswer">Your answer</label><textarea id="studentAnswer" maxlength="20000" placeholder="Write your answer here..."></textarea>
+<p class="muted">Write a complete answer. Your submission will be assessed against the examiner's marking guide.</p>
+<button id="submitAnswer" onclick="submitAnswer()">Submit for AI marking</button>
+</section>
+<section id="result" class="result" hidden></section>
+<section class="panel"><h2>My previous submissions</h2><div id="history" class="muted">Loading your submissions...</div></section>
+</main>
+<script>
+const SUPABASE_URL="https://bvetmmvpdotifusjkywd.supabase.co";
+const SUPABASE_PUBLISHABLE_KEY="sb_publishable_1bssTw_8JM3HtHD3KoaL5w_iCwaLMYS";
+const supabaseClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
+let currentUser=null, questions=[], selected=null;
+function showStatus(message,ok=false){const el=document.getElementById("status");el.style.display="block";el.className=ok?"good":"bad";el.textContent=message}
+async function init(){
+ const {data,error}=await supabaseClient.auth.getUser();
+ if(error||!data.user){location.href="index.html";return}
+ currentUser=data.user;
+ await loadQuestions(); await loadHistory();
+}
+async function logout(){await supabaseClient.auth.signOut();location.href="index.html"}
+async function loadQuestions(){
+ const course=document.getElementById("courseFilter").value;
+ let query=supabaseClient.from("theory_questions").select("id,course,topic,question,total_marks").eq("is_active",true).order("created_at",{ascending:false});
+ if(course)query=query.eq("course",course);
+ const {data,error}=await query;
+ if(error){showStatus("Could not load questions: "+error.message);return}
+ questions=data||[];renderQuestions();
+}
+function filterVisibleQuestions(){
+ const term=document.getElementById("topicFilter").value.trim().toLowerCase();
+ const visible=questions.filter(q=>!term||q.topic.toLowerCase().includes(term));
+ renderQuestions(visible);
+}
+function renderQuestions(items=questions){
+ const root=document.getElementById("questions");
+ if(!items.length){root.innerHTML='<div class="panel">No theory questions found for this selection yet.</div>';return}
+ root.innerHTML="";
+ items.forEach(q=>{
+  const card=document.createElement("article");card.className="question";
+  const tag=document.createElement("span");tag.className="tag";tag.textContent=q.course+" • "+q.topic;
+  const h=document.createElement("h3");h.textContent=q.question;
+  const p=document.createElement("p");p.className="muted";p.textContent="Total marks: "+q.total_marks;
+  const btn=document.createElement("button");btn.textContent="Answer this question";btn.onclick=()=>chooseQuestion(q);
+  card.append(tag,h,p,btn);root.appendChild(card);
+ });
+}
+function chooseQuestion(q){
+ selected=q;document.getElementById("selectedQuestion").textContent=q.question;
+ document.getElementById("selectedMeta").textContent=q.course+" • "+q.topic+" • "+q.total_marks+" marks";
+ document.getElementById("studentAnswer").value="";
+ document.getElementById("answerPanel").hidden=false;document.getElementById("result").hidden=true;
+ document.getElementById("answerPanel").scrollIntoView({behavior:"smooth"});
+}
+async function submitAnswer(){
+ if(!selected)return;
+ const answer=document.getElementById("studentAnswer").value.trim();
+ if(answer.length<10){showStatus("Please write a fuller answer before submitting.");return}
+ const btn=document.getElementById("submitAnswer");btn.disabled=true;btn.textContent="Marking your answer...";
+ try{
+  const {data,error}=await supabaseClient.functions.invoke("mark-theory-answer",{body:{question_id:selected.id,answer}});
+  if(error)throw error;
+  if(!data||!data.success)throw new Error(data?.error||"The marking request failed.");
+  renderResult(data);await loadHistory();showStatus("Your answer has been marked and saved.",true);
+ }catch(e){showStatus(e.message||"Could not mark your answer. Please try again.");}
+ finally{btn.disabled=false;btn.textContent="Submit for AI marking"}
+}
+function renderResult(data){
+ const f=data.feedback,root=document.getElementById("result");root.hidden=false;
+ const list=(arr)=>arr.length?arr.map(x=>"<li>"+escapeHtml(x)+"</li>").join(""):"<li>None identified.</li>";
+ root.innerHTML='<h2>Your marking result</h2><div class="score">'+Number(data.submission.score).toFixed(1)+' / '+data.question.total_marks+'</div><p>'+escapeHtml(f.overall_feedback)+'</p><h3>What you did well</h3><ul class="feedback-list">'+list(f.strengths)+'</ul><h3>Points you missed</h3><ul class="feedback-list">'+list(f.missing_points)+'</ul><h3>Corrections</h3><p>'+escapeHtml(f.corrections)+'</p><details><summary>View model answer</summary><p>'+escapeHtml(data.model_answer).replace(/\n/g,"<br>")+'</p></details>';
+ root.scrollIntoView({behavior:"smooth"});
+}
+function escapeHtml(value){return String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+async function loadHistory(){
+ const {data,error}=await supabaseClient.from("theory_submissions").select("id,answer,score,status,created_at,feedback,theory_questions(question,course,topic,total_marks)").order("created_at",{ascending:false}).limit(30);
+ const root=document.getElementById("history");
+ if(error){root.textContent="Could not load submissions: "+error.message;return}
+ if(!data?.length){root.textContent="You have not submitted any theory answers yet.";return}
+ root.innerHTML="";
+ data.forEach(row=>{
+  const box=document.createElement("details");
+  const q=row.theory_questions||{};
+  const summary=document.createElement("summary");summary.textContent=(q.question||"Theory question")+" — "+(row.score===null?"Pending":Number(row.score).toFixed(1)+"/"+q.total_marks);
+  const p=document.createElement("p");p.textContent="Submitted: "+new Date(row.created_at).toLocaleString()+" | "+(q.course||"");
+  const answer=document.createElement("p");answer.textContent="Your answer: "+row.answer;
+  box.append(summary,p,answer);
+  if(row.feedback){const fb=document.createElement("p");fb.textContent="Feedback: "+(row.feedback.overall_feedback||"");box.append(fb)}
+  root.append(box);
+ });
+}
+init();
+</script>
+</body>
+</html>
