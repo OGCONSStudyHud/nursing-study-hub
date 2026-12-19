@@ -29,8 +29,7 @@ jobs:
             --get "${SUPABASE_URL%/}/rest/v1/notes" \
             --data-urlencode "select=id" \
             --data-urlencode "limit=1" \
-            --header "apikey: $SUPABASE_ANON_KEY" \
-            --header "Authorization: Bearer $SUPABASE_ANON_KEY")"
+            --header "apikey: $SUPABASE_ANON_KEY")"
 
           cat "$response_file"
           echo
