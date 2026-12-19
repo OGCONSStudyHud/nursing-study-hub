@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>OGCONS Study Hub - Theory Manager</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Arial,sans-serif;background:linear-gradient(135deg,#e8fff2,#e8f4ff,#f5eaff);color:#172033}
+header{background:linear-gradient(135deg,#18a058,#2eb7a0);color:white;padding:20px}.head,main{max-width:1100px;margin:auto}.head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header a{background:white;color:#16834c;padding:10px 16px;border-radius:22px;text-decoration:none;font-weight:bold}
+main{padding:28px 18px}.card{background:white;padding:25px;border-radius:18px;box-shadow:0 8px 24px #0000000d;margin-bottom:22px}
+h1,h2{color:#16834c;margin-top:0}.muted{color:#64736a;line-height:1.6}.field{margin-bottom:16px}label{display:block;font-weight:bold;margin-bottom:7px}
+input,select,textarea{width:100%;padding:12px;border:1px solid #ccd8d0;border-radius:9px;font:15px Arial}textarea{min-height:120px;resize:vertical}
+button{border:0;border-radius:9px;padding:12px 17px;font-weight:bold;cursor:pointer;background:#18a058;color:white}.delete{background:#c93636}
+#status{display:none;padding:13px;border-radius:9px;margin-bottom:16px}.good{background:#d1e7dd;color:#0f5132}.bad{background:#f8d7da;color:#842029}
+.question{border-top:1px solid #e5ece7;padding:17px 0}.question h3{margin:8px 0}.tag{font-size:13px;color:#176b4a}
+@media(max-width:650px){.head{justify-content:center;text-align:center}}
+</style></head>
+<body>
+<header><div class="head"><strong>🩺 OGCONS Study Hub — Theory Manager</strong><a href="admin.html">Admin Control Center</a></div></header>
+<main>
+<section class="card"><h1>Theory Question Management</h1><p class="muted">Only registered administrators can use this page. Add a question, its model answer and the marking guide. Students will see only the question and total marks.</p></section>
+<div id="status"></div>
+<section class="card">
+<h2>Add a theory question</h2>
+<form id="questionForm">
+<div class="field"><label for="course">Course</label><select id="course" required><option value="">Choose course</option><option>Foundations of Nursing</option><option>Primary Health Care</option><option>Anatomy & Physiology</option><option>Medical/Surgical Nursing</option><option>Microbiology</option><option>Pharmacology</option></select></div>
+<div class="field"><label for="topic">Topic</label><input id="topic" required maxlength="180" placeholder="e.g. Urinary System"></div>
+<div class="field"><label for="question">Theory question</label><textarea id="question" required maxlength="5000" placeholder="Enter the question students will answer"></textarea></div>
+<div class="field"><label for="marks">Total marks</label><input id="marks" type="number" min="1" max="100" step="1" required value="10"></div>
+<div class="field"><label for="model">Model answer</label><textarea id="model" required maxlength="15000" placeholder="Enter the expected answer"></textarea></div>
+<div class="field"><label for="guide">Marking guide / mark allocation</label><textarea id="guide" required maxlength="10000" placeholder="Explain how marks should be awarded. Include key points and mark allocation."></textarea></div>
+<button id="saveBtn" type="submit">Save theory question</button>
+</form></section>
+<section class="card"><h2>Existing theory questions</h2><div id="questionList" class="muted">Loading...</div></section>
+</main>
+<script>
+const SUPABASE_URL="https://bvetmmvpdotifusjkywd.supabase.co";
+const SUPABASE_PUBLISHABLE_KEY="sb_publishable_1bssTw_8JM3HtHD3KoaL5w_iCwaLMYS";
+const supabaseClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
+function status(msg,ok=false){const e=document.getElementById("status");e.style.display="block";e.className=ok?"good":"bad";e.textContent=msg}
+async function init(){
+ const {data,error}=await supabaseClient.auth.getUser();
+ if(error||!data.user){location.href="index.html";return}
+ const {data:admin,error:adminError}=await supabaseClient.from("admins").select("user_id").eq("user_id",data.user.id).maybeSingle();
+ if(adminError||!admin){document.body.innerHTML="<main><section class='card'><h1>Access denied</h1><p>This page is restricted to authorised OGCONS Study Hub administrators.</p><a href='dashboard.html'>Return to dashboard</a></section></main>";return}
+ loadQuestions();
+}
+document.getElementById("questionForm").addEventListener("submit",async e=>{
+ e.preventDefault();const btn=document.getElementById("saveBtn");btn.disabled=true;btn.textContent="Saving...";
+ let questionId=null;
+ try{
+  const {data:userData}=await supabaseClient.auth.getUser();
+  const {data:q,error:qError}=await supabaseClient.from("theory_questions").insert({
+   course:document.getElementById("course").value.trim(),
+   topic:document.getElementById("topic").value.trim(),
+   question:document.getElementById("question").value.trim(),
+   total_marks:Number(document.getElementById("marks").value),
+   created_by:userData.user.id
+  }).select("id").single();
+  if(qError)throw qError;questionId=q.id;
+  const {error:keyError}=await supabaseClient.from("theory_answer_keys").insert({
+   question_id:questionId,
+   model_answer:document.getElementById("model").value.trim(),
+   marking_guide:document.getElementById("guide").value.trim()
+  });
+  if(keyError){await supabaseClient.from("theory_questions").delete().eq("id",questionId);throw keyError}
+  e.target.reset();document.getElementById("marks").value=10;status("Theory question and private marking guide saved successfully.",true);loadQuestions();
+ }catch(err){status(err.message||"Could not save the question.")}
+ finally{btn.disabled=false;btn.textContent="Save theory question"}
+});
+async function loadQuestions(){
+ const {data,error}=await supabaseClient.from("theory_questions").select("id,course,topic,question,total_marks,created_at").order("created_at",{ascending:false});
+ const root=document.getElementById("questionList");
+ if(error){root.textContent="Could not load questions: "+error.message;return}
+ if(!data?.length){root.textContent="No theory questions have been added yet.";return}
+ root.innerHTML="";
+ data.forEach(q=>{
+  const box=document.createElement("div");box.className="question";
+  const tag=document.createElement("div");tag.className="tag";tag.textContent=q.course+" • "+q.topic+" • "+q.total_marks+" marks";
+  const h=document.createElement("h3");h.textContent=q.question;
+  const btn=document.createElement("button");btn.className="delete";btn.textContent="Delete question";
+  btn.onclick=async()=>{if(!confirm("Delete this question, its marking guide and its associated submissions?"))return;const {error}=await supabaseClient.from("theory_questions").delete().eq("id",q.id);if(error)status(error.message);else{status("Question deleted.",true);loadQuestions()}};
+  box.append(tag,h,btn);root.append(box);
+ });
+}
+init();
+</script></body></html>
